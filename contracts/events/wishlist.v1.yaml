@@ -1,0 +1,233 @@
+asyncapi: 3.0.0
+
+info:
+  title: Wishlist Events (v1)
+  version: 1.0.0
+  description: |
+    SKELETON — перечисление event types только. Payload-схемы появятся
+    в **срезе 2** (vertical slice "Wishlist CRUD"). Не использовать
+    как обещание Kafka-payload.
+
+    Architectural context:
+      * ADR 0001 — Wishlist owns `wishlists`, `wishlist_items`,
+        `wishlist_members`, `wishlist_audit`.
+      * ADR 0003 — Topic `wishlist.events.v1` partitioned by `wishlistId`,
+        retention 14 days. Publish through transactional outbox only.
+
+    Producer: `wishlist`.
+    Consumers (planned):
+      * `sharing` — invalidate `public_read_cache`.
+      * `notification` — turn selected events into user-facing
+        notification commands.
+      * `reservation` — react to item changes (e.g. release on remove).
+
+    Adding an optional field to a payload is non-breaking. Removing,
+    renaming, retyping, or tightening is a new major version.
+
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: wishlist
+  x-adr:
+    - 0001
+    - 0003
+    - 0005
+
+defaultContentType: application/json
+
+servers:
+  redpanda:
+    host: redpanda.wishlist.svc.cluster.local:9092
+    protocol: kafka-secure
+    description: Redpanda in-cluster broker.
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+    x-topic: wishlist.events.v1
+
+channels:
+  wishlistEventsV1:
+    address: wishlist.events.v1
+    description: |
+      Per-wishlist event log. Keyed by `wishlistId`. Consumers MUST
+      store `messageId` in an `inbox` table for dedup.
+    messages:
+      wishlistCreated:
+        $ref: '#/components/messages/WishlistCreated'
+      wishlistItemsChanged:
+        $ref: '#/components/messages/WishlistItemsChanged'
+      wishlistMemberAdded:
+        $ref: '#/components/messages/WishlistMemberAdded'
+      wishlistMemberRemoved:
+        $ref: '#/components/messages/WishlistMemberRemoved'
+      wishlistOwnershipTransferred:
+        $ref: '#/components/messages/WishlistOwnershipTransferred'
+      wishlistDeleted:
+        $ref: '#/components/messages/WishlistDeleted'
+    bindings:
+      kafka:
+        topic: wishlist.events.v1
+        partitions: 12
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+            - delete
+          retention.ms: 1209600000
+        bindingVersion: '0.5.0'
+
+operations:
+  publish:
+    action: send
+    channel:
+      $ref: '#/channels/wishlistEventsV1'
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+  consume:
+    action: receive
+    channel:
+      $ref: '#/channels/wishlistEventsV1'
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+
+components:
+  securitySchemes:
+    saslScram:
+      type: scramSha512
+      description: SASL/SCRAM-SHA-512 against the Redpanda cluster.
+
+  # NOTE for slice-2 implementer: every message below has the same
+  # placeholder payload. To turn a stub into a real message, replace
+  # the body of `payload` with the real schema. Do NOT change the
+  # envelope (the `headers` reference or the `contentType`).
+  messages:
+    WishlistCreated:
+      name: WishlistCreated
+      title: A wishlist was created.
+      summary: Payload schema TBD in slice 2.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 2. See slice-2 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistItemsChanged:
+      name: WishlistItemsChanged
+      title: One or more items in a wishlist changed.
+      summary: Payload schema TBD in slice 2.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 2. See slice-2 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistMemberAdded:
+      name: WishlistMemberAdded
+      title: A user was added to a wishlist.
+      summary: Payload schema TBD in slice 2.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 2. See slice-2 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistMemberRemoved:
+      name: WishlistMemberRemoved
+      title: A user was removed from a wishlist.
+      summary: Payload schema TBD in slice 2.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 2. See slice-2 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistOwnershipTransferred:
+      name: WishlistOwnershipTransferred
+      title: Ownership of a wishlist was transferred.
+      summary: Payload schema TBD in slice 2.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 2. See slice-2 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistDeleted:
+      name: WishlistDeleted
+      title: A wishlist was deleted.
+      summary: Payload schema TBD in slice 2.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 2. See slice-2 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+
+  schemas:
+    CommonEnvelopeHeaders:
+      type: object
+      required:
+        - type
+        - version
+        - occurredAt
+        - producer
+        - traceId
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          examples:
+            - wishlist.events.v1/WishlistCreated
+        version:
+          type: integer
+          minimum: 1
+        occurredAt:
+          type: string
+          format: date-time
+        producer:
+          type: string
+          examples: [wishlist]
+        traceId:
+          type: string
+        correlationId:
+          type: string
+        subject:
+          type: string
+        messageId:
+          type: string

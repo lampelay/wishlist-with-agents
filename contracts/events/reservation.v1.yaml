@@ -1,0 +1,173 @@
+asyncapi: 3.0.0
+
+info:
+  title: Reservation Events (v1)
+  version: 1.0.0
+  description: |
+    SKELETON — перечисление event types только. Payload-схемы появятся
+    в **срезе 3** (vertical slice "Reserve / release"). Не использовать
+    как обещание Kafka-payload.
+
+    Architectural context:
+      * ADR 0001 — Reservation owns `reservations`, `reservation_saga`.
+      * ADR 0003 — Topic `reservation.events.v1` partitioned by `itemId`,
+        retention 14 days. Publish through transactional outbox only.
+      * ADR 0006 — reservation strategy (TBD).
+
+    Producer: `reservation`.
+    Consumers (planned):
+      * `wishlist` — update `item.reservation_status` and
+        `item.reserved_by_user_id` from the events.
+
+    Adding an optional field to a payload is non-breaking. Removing,
+    renaming, retyping, or tightening is a new major version.
+
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: reservation
+  x-adr:
+    - 0001
+    - 0003
+    - 0006
+
+defaultContentType: application/json
+
+servers:
+  redpanda:
+    host: redpanda.wishlist.svc.cluster.local:9092
+    protocol: kafka-secure
+    description: Redpanda in-cluster broker.
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+    x-topic: reservation.events.v1
+
+channels:
+  reservationEventsV1:
+    address: reservation.events.v1
+    description: |
+      Per-item reservation event log. Keyed by `itemId`. Consumers MUST
+      dedup on `messageId` (inbox).
+    messages:
+      reservationCreated:
+        $ref: '#/components/messages/ReservationCreated'
+      reservationReleased:
+        $ref: '#/components/messages/ReservationReleased'
+      reservationTransferred:
+        $ref: '#/components/messages/ReservationTransferred'
+    bindings:
+      kafka:
+        topic: reservation.events.v1
+        partitions: 12
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+            - delete
+          retention.ms: 1209600000
+        bindingVersion: '0.5.0'
+
+operations:
+  publish:
+    action: send
+    channel:
+      $ref: '#/channels/reservationEventsV1'
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+  consume:
+    action: receive
+    channel:
+      $ref: '#/channels/reservationEventsV1'
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+
+components:
+  securitySchemes:
+    saslScram:
+      type: scramSha512
+      description: SASL/SCRAM-SHA-512 against the Redpanda cluster.
+
+  messages:
+    ReservationCreated:
+      name: ReservationCreated
+      title: A reservation was created (saga APPLY_RESERVATION step).
+      summary: Payload schema TBD in slice 3.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 3. See slice-3 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    ReservationReleased:
+      name: ReservationReleased
+      title: A reservation was released.
+      summary: Payload schema TBD in slice 3.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 3. See slice-3 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    ReservationTransferred:
+      name: ReservationTransferred
+      title: A reservation was transferred to another user.
+      summary: Payload schema TBD in slice 3.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 3. See slice-3 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+
+  schemas:
+    CommonEnvelopeHeaders:
+      type: object
+      required:
+        - type
+        - version
+        - occurredAt
+        - producer
+        - traceId
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          examples:
+            - reservation.events.v1/ReservationCreated
+        version:
+          type: integer
+          minimum: 1
+        occurredAt:
+          type: string
+          format: date-time
+        producer:
+          type: string
+          examples: [reservation]
+        traceId:
+          type: string
+        correlationId:
+          type: string
+        subject:
+          type: string
+        messageId:
+          type: string

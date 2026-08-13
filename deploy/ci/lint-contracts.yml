@@ -1,0 +1,66 @@
+# `lint-contracts` — placeholder workflow (slice 1)
+#
+# Status: NOT WIRED. This file documents the contract-lint stage that
+# will be added in slice 2. Implementing it is the contract-author's
+# responsibility; this devops slice only pins the place.
+#
+# Why a separate workflow?
+#   Contracts change rarely but affect every service. Linting them on
+#   every PR — even PRs that don't touch a contract — catches
+#   accidental drift in shared schemas (`contracts/common/errors.yaml`,
+#   `pagination.yaml`, `idempotency.yaml`).
+#
+# Trigger:
+#   * on:
+#       pull_request:
+#         paths:
+#           - 'contracts/**'
+#       push:
+#         branches: [main]
+#
+# Jobs (planned):
+#   redocly-lint:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#       - name: Install redocly/cli
+#         run: npm install -g @redocly/cli@latest
+#       - name: Lint OpenAPI specs
+#         run: redocly lint contracts/openapi/*.yaml
+#       - name: Bundle (smoke)
+#         run: redocly bundle contracts/openapi/identity.yaml -o /tmp/identity.json
+#         # + same for bff.yaml, wishlist.yaml, sharing.yaml,
+#         #   reservation.yaml, catalog.yaml, notification.yaml
+#
+#   asyncapi-lint:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: asyncapi/cli-github-action@v1
+#         with:
+#           command: 'lint contracts/events/*.yaml'
+#
+#   breaking-change:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#         with:
+#           fetch-depth: 0
+#       - uses: oasdiff/oasdiff-action@v1
+#         with:
+#           base: origin/${{ github.base_ref }}
+#           files: contracts/openapi/
+#         env:
+#           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+#
+# Gates:
+#   * PR cannot merge if any of the three jobs fails.
+#   * `breaking-change` annotations are posted as review comments on
+#     the diff; major-version bumps require a new file in
+#     `contracts/openapi/` (e.g. `identity.v2.yaml`) per the api-contracts
+#     skill.
+#
+# Out of scope for this slice:
+#   * Code generation (buf, openapi-generator) and check-in of
+#     generated clients. Owned by contract-author / implementer.
+#   * Publishing contract artifacts. Owned by release pipeline (slice 3).

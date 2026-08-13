@@ -1,0 +1,29 @@
+{
+  "name": "@wishlist/bff",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web BFF + SSR frontend. Next.js App Router. Single trust boundary for the browser; cookie session via identity.",
+  "scripts": {
+    "dev": "next dev -p ${BFF_PORT:-3000}",
+    "build": "next build",
+    "start": "next start -p ${BFF_PORT:-3000}",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "15.1.6",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "ulid": "2.3.0",
+    "zod": "3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.5",
+    "@types/react": "19.0.7",
+    "@types/react-dom": "19.0.3",
+    "typescript": "5.7.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,53 @@
+# BFF .dockerignore
+# Applied to the build context (services/bff/).
+
+# VCS
+.git
+.gitignore
+.gitattributes
+
+# CI
+.github
+
+# Editor / OS noise
+.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Build outputs / caches (regenerated inside the builder stage)
+.next
+out/
+dist/
+*.tsbuildinfo
+node_modules
+.pnpm-store
+.pnpm-debug.log*
+
+# Local environment & secrets (NEVER bake these in)
+.env
+.env.*
+.env.local
+.env.*.local
+*.pem
+*.key
+secrets/
+
+# Tests
+tests/
+__tests__/
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx
+test-results/
+playwright-report/
+coverage/
+
+# Docker artefacts
+Dockerfile
+docker-compose*.yml
+
+# Docs
+docs/
+README.md

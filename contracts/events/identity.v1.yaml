@@ -1,0 +1,322 @@
+asyncapi: 3.0.0
+
+info:
+  title: Identity Events (v1)
+  version: 1.0.0
+  description: |
+    Domain events emitted by the identity service.
+    Architectural context: ADR 0001 (Identity owns users),
+    ADR 0003 (broker + outbox + topic naming).
+
+    Channel: `identity.events.v1`, partitioned by `userId` so events for the
+    same user land on the same partition and stay ordered. Cross-partition
+    ordering is not guaranteed.
+
+    Producer: `identity`.
+    Consumers (planned):
+      * `wishlist` — to fill user-facing display names into denormalised
+        fields (CVR-not-required in MVP).
+      * `sharing` — to drop invitations on user deletion.
+      * `notification` — to seed recipient preferences on `UserCreated`
+        and pseudonymise log rows on `UserDeleted`.
+
+    Delivery is at-least-once. Consumers MUST be idempotent: write the
+    `messageId` into an `inbox` table in the same DB transaction as the
+    state change, and skip on conflict.
+
+    Encoding is JSON. Schema validation is done with JSON Schema 2020-12
+    by the broker's schema registry (Redpanda). Schema id is the message
+    header `content-type` + `schema-id`. Avro and Protobuf are NOT used
+    yet; see `contracts/proto/README.md` for the YAGNI rationale.
+
+    Adding an optional field to any event payload is non-breaking.
+    Removing a field, renaming a field, changing a field type, or
+    tightening a constraint is a NEW major version, e.g. `identity.events.v2`.
+
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: identity
+  x-adr:
+    - 0001
+    - 0003
+    - 0004
+
+defaultContentType: application/json
+
+servers:
+  redpanda:
+    host: redpanda.wishlist.svc.cluster.local:9092
+    protocol: kafka-secure
+    description: Redpanda in-cluster broker (Kafka-API compatible).
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+    x-topic: identity.events.v1
+
+channels:
+  identityEventsV1:
+    address: identity.events.v1
+    description: |
+      Outbound channel for everything identity-shaped. Producers MUST
+      publish via the transactional-outbox pattern (see ADR 0003):
+      the outbox relay, not the producer code, sends to the broker.
+    messages:
+      userCreated:
+        $ref: '#/components/messages/UserCreated'
+      userDeleted:
+        $ref: '#/components/messages/UserDeleted'
+      userEmailChanged:
+        $ref: '#/components/messages/UserEmailChanged'
+    bindings:
+      kafka:
+        topic: identity.events.v1
+        partitions: 12
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+            - delete
+          retention.ms: 2592000000
+        bindingVersion: '0.5.0'
+
+operations:
+  publishIdentityEvent:
+    action: send
+    channel:
+      $ref: '#/channels/identityEventsV1'
+    summary: Publisher-side abstraction used by the outbox relay.
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+    messages:
+      - $ref: '#/channels/identityEventsV1/messages/userCreated'
+      - $ref: '#/channels/identityEventsV1/messages/userDeleted'
+      - $ref: '#/channels/identityEventsV1/messages/userEmailChanged'
+  consumeIdentityEvent:
+    action: receive
+    channel:
+      $ref: '#/channels/identityEventsV1'
+    summary: Consumer-side template. Consumers wire their own handler.
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+
+components:
+  securitySchemes:
+    saslScram:
+      type: scramSha512
+      description: |
+        SASL/SCRAM-SHA-512 against the Redpanda cluster. Local
+        docker-compose uses PLAINTEXT (no auth); the production cluster
+        uses TLS + SASL/SCRAM. Credentials are issued by the broker and
+        rotated by the SRE on-call via the standard runbook.
+  messages:
+    UserCreated:
+      name: UserCreated
+      title: A new user account has been created.
+      summary: |
+        Emitted exactly once per user at registration, after the
+        transactional write to `users` and before the HTTP 201 is
+        returned to the client. Idempotent consumers will see this at
+        most once regardless of delivery attempts.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        $ref: '#/components/schemas/UserCreatedPayload'
+      bindings:
+        kafka:
+          key:
+            description: |
+              The new user's `id`. Message key encodes this so events for
+              one user stay ordered inside a partition.
+          bindingVersion: '0.5.0'
+      examples:
+        - name: minimum
+          headers:
+            traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+            correlationId: e8b2c5c0-7a2c-4f8a-a5b3-bf1c5d3f9b21
+            occurredAt: 2026-08-13T10:00:00Z
+            producer: identity
+            messageId: 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+            type: identity.events.v1/UserCreated
+            version: 1
+            subject: user/01HQ3G4F2NA8E2W7XYZB3PNQ8K
+          payload:
+            userId: 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+            emailHash: b6f4a8c19d8c4a5d8a82e6f0a9c7e1c4f8a9b3c0d1e2f3a4b5c6d7e8f9a0b1c2
+            displayName: Alex
+            locale: en-US
+            createdAt: 2026-08-13T10:00:00Z
+    UserDeleted:
+      name: UserDeleted
+      title: A user account has been hard-deleted.
+      summary: |
+        Emitted when a user is deleted (GDPR-style). Consumers MUST drop
+        or pseudonymise any data they hold keyed by this `userId`.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        $ref: '#/components/schemas/UserDeletedPayload'
+      bindings:
+        kafka:
+          key:
+            description: The deleted user's id.
+          bindingVersion: '0.5.0'
+      examples:
+        - name: minimum
+          headers:
+            traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+            correlationId: e8b2c5c0-7a2c-4f8a-a5b3-bf1c5d3f9b21
+            occurredAt: 2026-08-13T11:30:00Z
+            producer: identity
+            messageId: 01HQ3G5PQYKZ2K1B7C9X4Y5JD0
+            type: identity.events.v1/UserDeleted
+            version: 1
+            subject: user/01HQ3G4F2NA8E2W7XYZB3PNQ8K
+          payload:
+            userId: 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+            deletedAt: 2026-08-13T11:30:00Z
+    UserEmailChanged:
+      name: UserEmailChanged
+      title: A user has changed their primary email.
+      summary: |
+        Emitted after the credentials row is updated. Event does NOT
+        carry PII (no plaintext email on the wire; only the new
+        `emailHash`). Consumers that need the new email MUST call
+        `/internal/users/{id}/contact` with audience=identity (or
+        ride along on the read-model).
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        $ref: '#/components/schemas/UserEmailChangedPayload'
+      bindings:
+        kafka:
+          key:
+            description: The user's id.
+          bindingVersion: '0.5.0'
+
+  schemas:
+    CommonEnvelopeHeaders:
+      type: object
+      description: |
+        Required headers present on every message. These map to our
+        enveloping contract described in the async-messaging-data
+        skill: `id`, `type`, `version`, `occurredAt`, `producer`,
+        `traceId`, plus `correlationId` (request id, when available)
+        and `subject` (entity reference).
+      required:
+        - type
+        - version
+        - occurredAt
+        - producer
+        - traceId
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          description: Reverse-DNS event type.
+          examples:
+            - identity.events.v1/UserCreated
+        version:
+          type: integer
+          minimum: 1
+          description: Event-type major version. Bumped on breaking payload changes.
+        occurredAt:
+          type: string
+          format: date-time
+          examples:
+            - 2026-08-13T10:00:00Z
+        producer:
+          type: string
+          examples:
+            - identity
+        traceId:
+          type: string
+          description: W3C trace-id style.
+          examples:
+            - 4bf92f3577b34da6a3ce929d0e0e4736
+        correlationId:
+          type: string
+          description: Idempotency / request-correlation id when present.
+        subject:
+          type: string
+          description: Domain subject, e.g. `user/01HQ...`.
+        messageId:
+          type: string
+          description: Unique id used for inbox dedup.
+          examples:
+            - 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+    UserId:
+      type: string
+      pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"
+      examples:
+        - 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+    UtcTimestamp:
+      type: string
+      format: date-time
+      examples:
+        - 2026-08-13T10:00:00Z
+    EmailHash:
+      type: string
+      description: |
+        Salted SHA-256 of the lowercased email. Used for cross-service
+        correlation without leaking PII. **Never** includes the plaintext.
+      minLength: 64
+      maxLength: 64
+      examples:
+        - b6f4a8c19d8c4a5d8a82e6f0a9c7e1c4f8a9b3c0d1e2f3a4b5c6d7e8f9a0b1c2
+    UserCreatedPayload:
+      type: object
+      required:
+        - userId
+        - emailHash
+        - displayName
+        - createdAt
+      additionalProperties: false
+      properties:
+        userId:
+          $ref: '#/components/schemas/UserId'
+        emailHash:
+          $ref: '#/components/schemas/EmailHash'
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Best-effort display name. May be pseudonymised later.
+          examples:
+            - Alex
+        locale:
+          type: string
+          description: BCP-47; nullable when omitted.
+          examples:
+            - en-US
+        createdAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+    UserDeletedPayload:
+      type: object
+      required:
+        - userId
+        - deletedAt
+      additionalProperties: false
+      properties:
+        userId:
+          $ref: '#/components/schemas/UserId'
+        deletedAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+    UserEmailChangedPayload:
+      type: object
+      required:
+        - userId
+        - newEmailHash
+        - changedAt
+      additionalProperties: false
+      properties:
+        userId:
+          $ref: '#/components/schemas/UserId'
+        newEmailHash:
+          $ref: '#/components/schemas/EmailHash'
+        changedAt:
+          $ref: '#/components/schemas/UtcTimestamp'

@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: Reservation Service API
+  version: 1.0.0
+  description: |
+    SKELETON — только health-пробы и служебные ручки. Бизнес-endpoint'ы
+    `reservation.yaml` появятся в **срезе 3** (vertical slice "Reserve / release"
+    с saga). Не использовать как обещание API.
+
+    Architectural context:
+      * ADR 0001 — Reservation owns `reservations`, `reservation_saga`,
+        `reservation_inbox`, `reservation_outbox`, `membership_projection`.
+      * ADR 0003 — Topic `reservation.events.v1` partitioned by `itemId`
+        and `notification.commands.v1` partitioned by `userId`. Saga
+        coordinator persists in `reservation_saga`.
+      * ADR 0006 — reservation strategy (TBD).
+
+    Versioning: `/v1` is the major in the path.
+
+    Error model: `application/problem+json` (RFC 9457) with `traceId`.
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: reservation
+  x-adr:
+    - 0001
+    - 0003
+    - 0006
+servers:
+  - url: http://reservation.local:8080
+    description: docker-compose service host
+  - url: http://reservation.reservation.svc.cluster.local:8080
+    description: k8s in-cluster address
+tags:
+  - name: Health
+    description: liveness / readiness / startup
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe.
+      operationId: getHealthz
+      security: []
+      responses:
+        "200":
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe.
+      operationId: getReadyz
+      security: []
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /startupz:
+    get:
+      tags: [Health]
+      summary: Startup probe.
+      operationId: getStartupz
+      security: []
+      responses:
+        "200":
+          description: Startup complete.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+components:
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      additionalProperties: true
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, down]
+        uptimeSeconds:
+          type: integer
+          minimum: 0
+        dependencies:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            properties:
+              name:
+                type: string
+              status:
+                type: string
+                enum: [ok, down]
+              latencyMs:
+                type: integer
+                minimum: 0
+  responses: {}
+  parameters: {}
+  headers: {}
+  securitySchemes: {}
+  examples: {}
+  links: {}
+  callbacks: {}

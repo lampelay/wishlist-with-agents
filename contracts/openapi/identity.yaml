@@ -1,0 +1,826 @@
+openapi: 3.1.0
+info:
+  title: Identity Service API
+  version: 1.0.0
+  summary: Account, credentials, session, and internal contact lookup.
+  description: |
+    Owns `users`, `credentials`, `sessions`, `password_reset_tokens`,
+    and `email_verifications`. Implements Argon2id password hashing,
+    cookie-based sessions, and is the sole publisher of the internal
+    JWT used by downstream services.
+
+    Architectural context (read before changing this contract):
+      * ADR 0001 — Identity is the only writer of user-shaped data.
+      * ADR 0003 — Topic `identity.events.v1` is keyed by `userId`.
+      * ADR 0004 — Cookie-based session; BFF is the only trust boundary
+        that can reach `/v1/auth/*`; internal services consume
+        `/internal/*` and validate the JWT published by this service.
+
+    Versioning: `/v1` is the major in the path. Any breaking change
+    creates `/v2`; `/v1` keeps shipping until all consumers migrate.
+
+    Authentication model:
+      * **Browser flow:** cookie session `__Host-session` (HttpOnly,
+        Secure, SameSite=Lax). Set exclusively by this service via
+        BFF-mediated `Set-Cookie` (in this MVP the response carries
+        `Set-Cookie` to BFF, BFF echoes it to the browser).
+      * **Service-to-service:** `Authorization: Bearer <internal-jwt>`
+        (RS256, audience = target service, short-lived, 5 min).
+      * CSRF: any cookie-authenticated non-GET request MUST carry
+        `X-CSRF-Token` matching the value bound to the session. The
+        contract documents the requirement; the comparison algorithm
+        is constant-time server-side.
+
+    Error model: `application/problem+json` (RFC 9457) with `traceId`
+    extension (see `contracts/common/errors.yaml`).
+
+    Health: separate `/healthz`, `/readyz`, `/startupz` (no auth).
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: identity
+  x-adr:
+    - 0001
+    - 0003
+    - 0004
+servers:
+  - url: http://identity.local:8080
+    description: docker-compose service host
+  - url: http://identity.identity.svc.cluster.local:8080
+    description: k8s in-cluster address
+tags:
+  - name: Auth
+    description: Registration, login, logout.
+  - name: Session
+    description: Current session and user.
+  - name: Internal
+    description: Service-to-service endpoints. Consumed over the internal network only.
+  - name: Health
+    description: |
+      Liveness (`/healthz`), readiness (`/readyz`), and startup
+      (`/startupz`) probes. Each is a separate path per the
+      observability rules; none should require auth.
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe.
+      description: |
+        Cheap; returns 200 as long as the process is up. MUST NOT depend
+        on the DB or the broker. Use this for the kubelet `livenessProbe`.
+      operationId: getHealthz
+      security: []
+      responses:
+        "200":
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe.
+      description: |
+        Returns 200 only when the service can serve traffic: DB reachable,
+        broker reachable (outbox relay healthy), JWKS cache warm. Use this
+        for `readinessProbe` so traffic shifts only when the service is
+        truly ready.
+      operationId: getReadyz
+      security: []
+      responses:
+        "200":
+          description: Ready to serve.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        "503":
+          description: Not ready; details list failing dependencies.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /startupz:
+    get:
+      tags: [Health]
+      summary: Startup probe.
+      description: |
+        Returns 200 once migrations and bootstrap seeding have completed,
+        even if downstream dependencies are still warming. Use as
+        `startupProbe` so slow-start pods are not killed before they boot.
+      operationId: getStartupz
+      security: []
+      responses:
+        "200":
+          description: Startup complete.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user with email and password.
+      operationId: registerUser
+      description: |
+        Creates a `users` row, stores the credential hash, opens a session,
+        and emits `identity.events.v1: UserCreated` through the
+        transactional outbox.
+
+        The response sets a session cookie and returns a minimum
+        profile. Cookies are settable from this endpoint because it is
+        invoked only by the BFF (`X-Forwarded-Service: bff` enforced
+        at the network level). Browser-direct access is blocked.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        "201":
+          description: User created, session established.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        "400":
+          $ref: '#/components/responses/Problem400'
+        "409":
+          description: Email already registered.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                emailTaken:
+                  value:
+                    type: https://errors.wishlist.local/resource-conflict
+                    title: Email already registered
+                    status: 409
+                    detail: An account with this email already exists.
+                    instance: /v1/auth/register
+                    traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                    errors:
+                      - field: email
+                        code: already_exists
+        "422":
+          $ref: '#/components/responses/Problem422'
+        "429":
+          $ref: '#/components/responses/Problem429'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Exchange credentials for a session.
+      operationId: loginUser
+      description: |
+        Verifies email + password using Argon2id, opens a session, sets
+        the cookie, and returns the profile. Emits NO event (a login
+        is not a user-aggregate change).
+
+        Rate-limited: 5 attempts / 15 min per (IP, email) via Redis.
+        `Idempotency-Key` is optional but strongly recommended; without
+        it, a network-level retry on a slow POST may open a second
+        session.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XForwardedServiceBff'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        "200":
+          description: Authenticated; session established.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        "400":
+          $ref: '#/components/responses/Problem400'
+        "401":
+          description: Bad credentials. Always the same response shape regardless of which side is wrong (no email enumeration).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                badCredentials:
+                  value:
+                    type: https://errors.wishlist.local/unauthorized
+                    title: Invalid credentials
+                    status: 401
+                    detail: Email or password is incorrect.
+                    instance: /v1/auth/login
+                    traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+        "422":
+          $ref: '#/components/responses/Problem422'
+        "429":
+          $ref: '#/components/responses/Problem429'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current session.
+      operationId: logoutUser
+      description: |
+        Sets `revoked_at` on the session row, returns `Set-Cookie`
+        clearing the browser cookie. Idempotent on its own: a second
+        logout returns 204 even if the session was already revoked.
+
+        CSRF-protected: the browser must send `X-CSRF-Token` matching
+        the value bound to the session cookie.
+      security:
+        - CookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/XCsrfToken'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        "204":
+          description: Session revoked; cookie cleared.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearSessionCookie'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "403":
+          description: CSRF token missing or invalid.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                csrfMissing:
+                  value:
+                    type: https://errors.wishlist.local/forbidden
+                    title: CSRF token missing or invalid
+                    status: 403
+                    detail: This endpoint requires a valid X-CSRF-Token header.
+                    instance: /v1/auth/logout
+                    traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /v1/auth/password-reset/request:
+    post:
+      tags: [Auth]
+      summary: Request a password reset.
+      operationId: requestPasswordReset
+      description: |
+        Always returns 202 to avoid email enumeration. Internally:
+        looks up user by email, mints a `password_reset_token`,
+        publishes `notification.commands.v1: PasswordResetRequested`
+        (outbox), and lets Notification deliver the email. Tokens
+        are single-use, TTL 30 min.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              additionalProperties: false
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 320
+      responses:
+        "202":
+          description: |
+            Request accepted. The response is identical whether or not the
+            email matches an account; clients must not infer existence.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                additionalProperties: false
+                properties:
+                  accepted:
+                    type: boolean
+                    enum: [true]
+        "400":
+          $ref: '#/components/responses/Problem400'
+        "422":
+          $ref: '#/components/responses/Problem422'
+        "429":
+          $ref: '#/components/responses/Problem429'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /v1/auth/password-reset/confirm:
+    post:
+      tags: [Auth]
+      summary: Confirm a password reset using the emailed token.
+      operationId: confirmPasswordReset
+      description: |
+        Verifies the token (single-use, 30-min TTL), updates the
+        password hash, and **revokes all existing sessions** for the
+        user as a forced-logout.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              additionalProperties: false
+              properties:
+                token:
+                  type: string
+                  minLength: 32
+                  maxLength: 256
+                  description: The opaque token from the reset email.
+                newPassword:
+                  $ref: '#/components/schemas/Password'
+      responses:
+        "204":
+          description: Password updated; sessions revoked.
+        "400":
+          $ref: '#/components/responses/Problem400'
+        "401":
+          description: Token invalid, expired, or already used.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                tokenInvalid:
+                  value:
+                    type: https://errors.wishlist.local/unauthorized
+                    title: Invalid or expired reset token
+                    status: 401
+                    detail: The reset link is invalid or has expired.
+                    instance: /v1/auth/password-reset/confirm
+                    traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+        "422":
+          $ref: '#/components/responses/Problem422'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /v1/users/me:
+    get:
+      tags: [Session]
+      summary: Current authenticated user.
+      operationId: getCurrentUser
+      description: |
+        Returns the minimum `UserPublic` shape for the cookie-authenticated
+        caller. Backend-to-backend callers SHOULD use
+        `GET /internal/users/{id}` instead.
+      security:
+        - CookieSession: []
+        - InternalJwt: []
+      parameters:
+        - $ref: '#/components/parameters/XCsrfToken'
+      responses:
+        "200":
+          description: Current user.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPublic'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /internal/users/{userId}:
+    get:
+      tags: [Internal]
+      summary: Read a user snapshot by id.
+      operationId: getUserById
+      description: |
+        Service-to-service read. Caller MUST present the `internal-jwt`
+        with `aud = identity`. Returns the same `UserPublic` shape as
+        `/v1/users/me`.
+      security:
+        - InternalJwt: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UserId'
+      responses:
+        "200":
+          description: User snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPublic'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "403":
+          description: |
+            JWT did not have `aud = identity` or did not name this user.
+            This endpoint is internal-only and refuses non-service callers.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "404":
+          $ref: '#/components/responses/Problem404'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /internal/users/{userId}/contact:
+    get:
+      tags: [Internal]
+      summary: Read the contact info (email) for a user.
+      operationId: getUserContact
+      description: |
+        Service-to-service contact lookup. Only Notification and admin
+        tooling are intended callers. Returns 403 for any JWT whose
+        audience is not in the allow-list.
+      security:
+        - InternalJwt: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UserId'
+        - name: include
+          in: query
+          required: false
+          description: |
+            Comma-separated list of contact fields to return. Defaults to
+            `email` when omitted. Adding `phone` later is a non-breaking
+            change on the server side; clients that ignore unknown
+            entries stay forward-compatible.
+          schema:
+            type: string
+            examples:
+              - email
+              - email,phone
+      responses:
+        "200":
+          description: Contact data.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserContact'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "403":
+          $ref: '#/components/responses/Problem403'
+        "404":
+          $ref: '#/components/responses/Problem404'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /internal/jwks.json:
+    get:
+      tags: [Internal]
+      summary: JSON Web Key Set for downstream JWT verification.
+      operationId: getJwks
+      description: |
+        Public key set used by every other service to verify the
+        `internal-jwt`. TTL 5 min on consumers. Identity is the only
+        publisher; keys rotate via standard `kid` headers.
+      security: []
+      responses:
+        "200":
+          description: JWKS.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                additionalProperties: false
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      required: [kty, kid, use, alg, n, e]
+                      additionalProperties: true
+                      properties:
+                        kty:
+                          type: string
+                          enum: [RSA]
+                        kid:
+                          type: string
+                        use:
+                          type: string
+                          enum: [sig]
+                        alg:
+                          type: string
+                          enum: [RS256]
+                        n:
+                          type: string
+                        e:
+                          type: string
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /internal/sessions/validate:
+    post:
+      tags: [Internal]
+      summary: Validate a session id server-to-server.
+      operationId: validateSession
+      description: |
+        Used by BFF-only paths that already have a session id in hand
+        (e.g. when `internal-jwt` is absent but the cookie was read by
+        a sidecar). Mesh-protected; not exposed outside the cluster.
+      security:
+        - InternalJwt: []
+      parameters:
+        - name: X-Original-Method
+          in: header
+          required: false
+          description: |
+            Original HTTP method the cookie authenticated. Used to enforce
+            CSRF rules for non-GET verbs.
+          schema:
+            type: string
+            enum: [GET, HEAD, POST, PUT, PATCH, DELETE]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              additionalProperties: false
+              properties:
+                sessionId:
+                  type: string
+                  minLength: 16
+                  maxLength: 128
+      responses:
+        "200":
+          description: Session is valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userId, expiresAt]
+                additionalProperties: false
+                properties:
+                  userId:
+                    $ref: '#/components/schemas/UserId'
+                  expiresAt:
+                    $ref: '#/components/schemas/UtcTimestamp'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "500":
+          $ref: '#/components/responses/Problem500'
+components:
+  securitySchemes:
+    CookieSession:
+      type: apiKey
+      in: cookie
+      name: __Host-session
+      description: |
+        Server-issued opaque session id (128-bit random, base64url).
+        `HttpOnly; Secure; SameSite=Lax`. Set via `Set-Cookie` and
+        required on every authenticated endpoint. CSRF is enforced
+        for non-GET verbs via `X-CSRF-Token`.
+    InternalJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        RS256 JWT minted by this service. `sub = userId`,
+        `aud = <target-service>`, `exp <= 5 min`. Audience check is
+        enforced on every `/internal/*` endpoint.
+  parameters:
+    IdempotencyKey:
+      $ref: '../common/idempotency.yaml#/components/parameters/IdempotencyKey'
+    XCsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: false
+      description: |
+        Per-session CSRF token. Required for any cookie-authenticated
+        non-GET request. Server compares in constant time.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 256
+    XForwardedServiceBff:
+      name: X-Forwarded-Service
+      in: header
+      required: true
+      description: |
+        Must be `bff`. Network-level ingress drops any request that
+        does not arrive with this header (see ADR 0004 §"Trust boundary").
+        OpenAPI documents the intent; enforcement is in the proxy.
+      schema:
+        type: string
+        enum: [bff]
+  headers:
+    SetSessionCookie:
+      description: |
+        `Set-Cookie: __Host-session=<opaque>; HttpOnly; Secure; SameSite=Lax;
+        Path=/; Max-Age=<ttl>`. Also sets `__Host-csrf` (non-HttpOnly) so
+        the BFF can read it and echo it back as `X-CSRF-Token`.
+      schema:
+        type: string
+        examples:
+          - "__Host-session=01HQ3...; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600"
+    ClearSessionCookie:
+      description: |
+        `Set-Cookie: __Host-session=; Max-Age=0; Path=/`.
+      schema:
+        type: string
+        examples:
+          - "__Host-session=; Max-Age=0; Path=/"
+    IdempotencyReplayed:
+      $ref: '../common/idempotency.yaml#/components/headers/IdempotencyReplayed'
+  responses:
+    Problem400:
+      $ref: '../common/errors.yaml#/components/responses/Problem400'
+    Problem401:
+      $ref: '../common/errors.yaml#/components/responses/Problem401'
+    Problem403:
+      $ref: '../common/errors.yaml#/components/responses/Problem403'
+    Problem404:
+      $ref: '../common/errors.yaml#/components/responses/Problem404'
+    Problem422:
+      $ref: '../common/errors.yaml#/components/responses/Problem422'
+    Problem429:
+      $ref: '../common/errors.yaml#/components/responses/Problem429'
+    Problem500:
+      $ref: '../common/errors.yaml#/components/responses/Problem500'
+  schemas:
+    Problem:
+      $ref: '../common/errors.yaml#/components/schemas/Problem'
+    UserId:
+      type: string
+      description: Opaque user id (ULID).
+      pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"
+      examples:
+        - 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+    UtcTimestamp:
+      type: string
+      format: date-time
+      description: |
+        RFC 3339, always UTC with explicit `Z` offset. Server emits `Z`,
+        clients MAY send `Z` or `±HH:MM`.
+      examples:
+        - 2026-08-13T10:00:00Z
+    Health:
+      type: object
+      required: [status]
+      additionalProperties: true
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, down]
+        uptimeSeconds:
+          type: integer
+          minimum: 0
+        dependencies:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            properties:
+              name:
+                type: string
+                examples: [postgres, redpanda, redis]
+              status:
+                type: string
+                enum: [ok, down]
+              latencyMs:
+                type: integer
+                minimum: 0
+    Password:
+      type: string
+      format: password
+      minLength: 12
+      maxLength: 256
+      description: |
+        Plaintext password on the wire. Stored only as Argon2id hash.
+        Minimum 12 chars; require 1 lowercase, 1 uppercase, 1 digit.
+        Adding stronger requirements later is a breaking change for the
+        service; relaxations are non-breaking.
+      examples:
+        - correct-horse-battery-staple-42
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          $ref: '#/components/schemas/Password'
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 64
+        locale:
+          type: string
+          description: |
+            BCP-47. Defaults to `en-US` server-side when omitted.
+            Adding new supported locales is non-breaking.
+          examples:
+            - en-US
+            - ru-RU
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 256
+    AuthResult:
+      type: object
+      required: [user]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: '#/components/schemas/UserPublic'
+        issuedJwt:
+          type: string
+          description: |
+            Short-lived (5 min) RS256 JWT for downstream calls. The BFF
+            SHOULD revalidate on each request; caching is optional.
+          examples:
+            - eyJhbGciOiJSUzI1NiIs...
+    UserPublic:
+      type: object
+      description: |
+        Minimum user representation safe to return outside the trust
+        boundary. No email, no password hash, no PII beyond display name
+        and locale.
+      required: [id, displayName, createdAt]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UserId'
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 64
+        locale:
+          type: string
+          examples:
+            - en-US
+        createdAt:
+          $ref: '#/components/schemas/UtcTimestamp'
+    UserContact:
+      type: object
+      required: [userId]
+      additionalProperties: false
+      properties:
+        userId:
+          $ref: '#/components/schemas/UserId'
+        email:
+          type: string
+          format: email
+          description: |
+            Plaintext email. Returned ONLY for allow-listed audiences
+            (notification, admin tooling). Other callers get 403.
+        phone:
+          type: string
+          description: |
+            E.164 phone number when present. NOT supported in MVP —
+            field is reserved so the schema can be evolved without a
+            version bump.

@@ -1,0 +1,306 @@
+asyncapi: 3.0.0
+
+info:
+  title: Notification Commands (v1)
+  version: 1.0.0
+  description: |
+    SKELETON — перечисление command types только. Payload-схемы
+    появятся в **срезе 6** (vertical slice "Notification delivery").
+    Не использовать как обещание Kafka-payload.
+
+    Architectural context:
+      * ADR 0001 — Notification is the single consumer of this topic;
+        every other service is a publisher when it wants a user-facing
+        delivery. These are **commands**, not events (per the
+        async-messaging-data skill: imperative names).
+      * ADR 0003 — Topic `notification.commands.v1` partitioned by
+        `userId`, retention 1 day (commands are short-lived).
+      * ADR 0008 — notification strategy (TBD; MVP is in-app).
+
+    Producer: any service that needs to deliver a user-facing message
+    (identity, wishlist, sharing, reservation).
+    Consumers (planned):
+      * `notification` — single consumer, single subscriber group.
+
+    Adding an optional field to a payload is non-breaking. Removing,
+    renaming, retyping, or tightening is a new major version.
+
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: notification
+  x-adr:
+    - 0001
+    - 0003
+    - 0008
+
+defaultContentType: application/json
+
+servers:
+  redpanda:
+    host: redpanda.wishlist.svc.cluster.local:9092
+    protocol: kafka-secure
+    description: Redpanda in-cluster broker.
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+    x-topic: notification.commands.v1
+
+channels:
+  notificationCommandsV1:
+    address: notification.commands.v1
+    description: |
+      Commands for "deliver a notification to this user". Partitioned
+      by `userId` so per-user ordering holds (e.g. reset email arrives
+      before the welcome email does not reorder them).
+
+      Notification is the single consumer. It MUST dedup on `messageId`
+      in its `notification_inbox` table.
+    messages:
+      wishlistMemberAdded:
+        $ref: '#/components/messages/WishlistMemberAdded'
+      wishlistOwnershipTransferred:
+        $ref: '#/components/messages/WishlistOwnershipTransferred'
+      wishlistItemsChanged:
+        $ref: '#/components/messages/WishlistItemsChanged'
+      reservationCreated:
+        $ref: '#/components/messages/ReservationCreated'
+      reservationReleased:
+        $ref: '#/components/messages/ReservationReleased'
+      reservationTransferred:
+        $ref: '#/components/messages/ReservationTransferred'
+      invitationCreated:
+        $ref: '#/components/messages/InvitationCreated'
+      invitationAccepted:
+        $ref: '#/components/messages/InvitationAccepted'
+      invitationDeclined:
+        $ref: '#/components/messages/InvitationDeclined'
+      passwordResetRequested:
+        $ref: '#/components/messages/PasswordResetRequested'
+    bindings:
+      kafka:
+        topic: notification.commands.v1
+        partitions: 12
+        replicas: 3
+        topicConfiguration:
+          cleanup.policy:
+            - delete
+          retention.ms: 86400000
+        bindingVersion: '0.5.0'
+
+operations:
+  publish:
+    action: send
+    channel:
+      $ref: '#/channels/notificationCommandsV1'
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+  consume:
+    action: receive
+    channel:
+      $ref: '#/channels/notificationCommandsV1'
+    security:
+      - $ref: '#/components/securitySchemes/saslScram'
+
+components:
+  securitySchemes:
+    saslScram:
+      type: scramSha512
+      description: SASL/SCRAM-SHA-512 against the Redpanda cluster.
+
+  messages:
+    WishlistMemberAdded:
+      name: WishlistMemberAdded
+      title: A user was added to a wishlist — notify them.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistOwnershipTransferred:
+      name: WishlistOwnershipTransferred
+      title: Ownership was transferred — notify both parties.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    WishlistItemsChanged:
+      name: WishlistItemsChanged
+      title: Items changed — notify subscribers.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    ReservationCreated:
+      name: ReservationCreated
+      title: A reservation was created against an item in your wishlist.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    ReservationReleased:
+      name: ReservationReleased
+      title: A reservation was released.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    ReservationTransferred:
+      name: ReservationTransferred
+      title: A reservation was transferred.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    InvitationCreated:
+      name: InvitationCreated
+      title: An invitation was created for an email address.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    InvitationAccepted:
+      name: InvitationAccepted
+      title: An invitation was accepted.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    InvitationDeclined:
+      name: InvitationDeclined
+      title: An invitation was declined.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+    PasswordResetRequested:
+      name: PasswordResetRequested
+      title: A password reset was requested for an email.
+      summary: Payload schema TBD in slice 6.
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/CommonEnvelopeHeaders'
+      payload:
+        x-stub: true
+        description: "Real schema TBD in slice 6. See slice-6 CHANGELOG."
+        type: object
+        additionalProperties: false
+        properties:
+          placeholder:
+            type: string
+            enum: [TBD]
+
+  schemas:
+    CommonEnvelopeHeaders:
+      type: object
+      required:
+        - type
+        - version
+        - occurredAt
+        - producer
+        - traceId
+      additionalProperties: true
+      properties:
+        type:
+          type: string
+          examples:
+            - notification.commands.v1/WishlistMemberAdded
+        version:
+          type: integer
+          minimum: 1
+        occurredAt:
+          type: string
+          format: date-time
+        producer:
+          type: string
+          examples: [wishlist, sharing, reservation, identity]
+        traceId:
+          type: string
+        correlationId:
+          type: string
+        subject:
+          type: string
+        messageId:
+          type: string

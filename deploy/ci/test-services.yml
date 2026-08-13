@@ -1,0 +1,123 @@
+# `test-services` — placeholder workflow (slice 1)
+#
+# Status: NOT WIRED. This file documents the per-service test matrix
+# that will be added once the implementer ships the first service
+# slice. The skeleton below is the contract the implementer can rely
+# on; it lives here so the devops owner can review the matrix without
+# having to wire each service piecemeal.
+#
+# Trigger:
+#   * on:
+#       pull_request:
+#       push:
+#         branches: [main]
+#
+# Strategy:
+#   * Build/test deps and runtime caches are scoped per service to
+#     keep matrix jobs fast.
+#   * Per-service jobs run only when the service directory changed
+#     (detected via `dorny/paths-filter`), but the global contract
+#     diff always runs because a contract change affects consumers.
+#   * Integration tests use Testcontainers; secrets are pulled from
+#     GitHub OIDC → AWS/GCP secret store (NOT env vars in the workflow).
+#
+# Jobs (planned):
+#
+#   changes:
+#     runs-on: ubuntu-latest
+#     outputs:
+#       identity: ${{ steps.filter.outputs.identity }}
+#       bff:      ${{ steps.filter.outputs.bff }}
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: dorny/paths-filter@v3
+#         id: filter
+#         with:
+#           filters: |
+#             identity:
+#               - 'services/identity/**'
+#               - 'contracts/openapi/identity.yaml'
+#             bff:
+#               - 'services/bff/**'
+#               - 'contracts/openapi/bff.yaml'
+#
+#   test-identity:
+#     needs: changes
+#     if: needs.changes.outputs.identity == 'true'
+#     runs-on: ubuntu-latest
+#     services:
+#       postgres:
+#         image: postgres:16-alpine
+#         env:
+#           POSTGRES_USER: identity
+#           POSTGRES_PASSWORD: testpass
+#           POSTGRES_DB: identity
+#         ports: [5432:5432]
+#         options: >-
+#           --health-cmd "pg_isready -U identity"
+#           --health-interval 5s --health-timeout 3s --health-retries 10
+#       redis:
+#         image: redis:7-alpine
+#         ports: [6379:6379]
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: actions/setup-go@v5
+#         with:
+#           go-version: '1.22'
+#           cache: true
+#           cache-dependency-path: services/identity/go.sum
+#       - run: cd services/identity && go test ./...
+#       - run: cd services/identity && go vet ./...
+#       - name: Build image (cached)
+#         uses: docker/build-push-action@v6
+#         with:
+#           context: services/identity
+#           file:  deploy/docker/identity.Dockerfile
+#           tags:  wishlist/identity:${{ github.sha }}
+#           cache-from: type=gha
+#           cache-to:   type=gha,mode=max
+#           load:       true
+#       - name: Trivy image scan
+#         uses: aquasecurity/trivy-action@master
+#         with:
+#           imageRef: wishlist/identity:${{ github.sha }}
+#           severity: HIGH,CRITICAL
+#           exitCode: '1'
+#
+#   test-bff:
+#     needs: changes
+#     if: needs.changes.outputs.bff == 'true'
+#     runs-on: ubuntu-latest
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: pnpm/action-setup@v4
+#         with:
+#           version: 9
+#       - uses: actions/setup-node@v4
+#         with:
+#           node-version: '22'
+#           cache: 'pnpm'
+#           cache-dependency-path: services/bff/pnpm-lock.yaml
+#       - run: cd services/bff && pnpm install --frozen-lockfile
+#       - run: cd services/bff && pnpm typecheck
+#       - run: cd services/bff && pnpm lint
+#       - run: cd services/bff && pnpm test
+#       - name: Build image
+#         uses: docker/build-push-action@v6
+#         with:
+#           context: services/bff
+#           file:  deploy/docker/bff.Dockerfile
+#           tags:  wishlist/bff:${{ github.sha }}
+#           cache-from: type=gha
+#           cache-to:   type=gha,mode=max
+#
+# Gates:
+#   * Image scan fails the job on HIGH/CRITICAL CVEs.
+#   * Secrets are pulled from the secret store via OIDC; no
+#     `secrets.X` env writes.
+#   * `make test-services` is the local convenience that mirrors
+#     what this workflow does.
+#
+# Out of scope for this slice:
+#   * Deploy to staging / e2e smoke / can-i-deploy. Owned by slice 3.
+#   * Promotion to prod. Owned by slice 3.

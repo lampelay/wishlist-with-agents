@@ -1,0 +1,424 @@
+openapi: 3.1.0
+info:
+  title: Web BFF API
+  version: 1.0.0
+  description: |
+    The browser-facing surface of the Next.js BFF. The BFF is the only
+    trust boundary the browser talks to: it sets the session cookie,
+    validates CSRF, and proxies to internal services using a
+    short-lived RS256 JWT minted by `identity` (see ADR 0004).
+
+    Architectural context:
+      * ADR 0001 — BFF does not own domain data. It is state-less (or
+        ephemeral cache only).
+      * ADR 0004 — cookie-based session. The BFF is the only place
+        that ever sets the cookie and the only allowed Origin for the
+        browser.
+      * `api-contracts` skill — sync chain on user-path ≤ 2 hops.
+        Each `/api/*` call here therefore aggregates at most one
+        downstream call per round-trip (login/register/logout do
+        not fan out; `/api/wishlists` will fan out to Wishlist +
+        Notification prefs in slice 2).
+
+    Versioning: `/api` mounts version-neutral paths; underlying
+    services live under `/v1/*` (or `/v2/*`) in their own contracts.
+    BFF paths here do not carry a major because each is a proxy into
+    a service contract that already does. Bumping a downstream
+    contract to `/v2` is invisible to the browser unless the
+    response shape changes.
+
+    Error model: `application/problem+json` (RFC 9457) with `traceId`.
+  contact:
+    name: frontend team
+    email: frontend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+  x-domain: bff
+  x-adr:
+    - 0001
+    - 0004
+servers:
+  - url: http://localhost:3000
+    description: Next.js dev server
+  - url: https://bff.wishlist.local
+    description: Production origin (k8s ingress)
+tags:
+  - name: Auth
+    description: Registration / login / logout against identity.
+  - name: Wishlists
+    description: Aggregated wishlist view (slice 2 will replace the stub).
+  - name: Health
+    description: Aggregator fan-out to per-service probes.
+paths:
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new account.
+      operationId: registerFromBrowser
+      description: |
+        Browser-only endpoint. Accepts form-encoded bodies for ergonomic
+        SSR + Server Actions. Proxies to `identity` `POST /v1/auth/register`,
+        echoes `Set-Cookie`, and returns the public profile. The BFF
+        adds `Idempotency-Key` from a ULID minted per form render.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RegisterForm'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterForm'
+      responses:
+        "200":
+          description: |
+            Account created; client redirected to `/wishlists` (303 in
+            the form-driven Server Action flow). JSON shape below is
+            for non-form clients; the form flow returns an HTTP 303 +
+            `Location`.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/EchoSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthView'
+        "302":
+          description: Form-flow redirect to `/wishlists` after success.
+          headers:
+            Location:
+              schema:
+                type: string
+                examples:
+                  - /wishlists
+            Set-Cookie:
+              $ref: '#/components/headers/EchoSessionCookie'
+        "400":
+          $ref: '#/components/responses/Problem400'
+        "409":
+          description: Email already registered (proxied from identity).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "422":
+          $ref: '#/components/responses/Problem422'
+        "429":
+          $ref: '#/components/responses/Problem429'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in.
+      operationId: loginFromBrowser
+      description: |
+        Proxies to `identity` `POST /v1/auth/login`. The BFF adds the
+        `X-Forwarded-Service: bff` header that the identity network policy
+        requires, and forwards the `Idempotency-Key` it minted.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/LoginForm'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginForm'
+      responses:
+        "200":
+          description: Authenticated.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/EchoSessionCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthView'
+        "302":
+          description: Form-flow redirect to `/wishlists`.
+          headers:
+            Location:
+              schema:
+                type: string
+                examples:
+                  - /wishlists
+            Set-Cookie:
+              $ref: '#/components/headers/EchoSessionCookie'
+        "400":
+          $ref: '#/components/responses/Problem400'
+        "401":
+          description: Bad credentials (proxied from identity).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "422":
+          $ref: '#/components/responses/Problem422'
+        "429":
+          $ref: '#/components/responses/Problem429'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Log out.
+      operationId: logoutFromBrowser
+      description: |
+        Server Action endpoint. Proxies to `identity` `POST /v1/auth/logout`,
+        which is CSRF-protected via `X-CSRF-Token`. The BFF reads the
+        `__Host-csrf` companion cookie and forwards the header for the
+        browser.
+      security:
+        - BffCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/BffCsrfToken'
+      responses:
+        "204":
+          description: Logged out; cookies cleared.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearSessionCookie'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "403":
+          description: CSRF token missing or invalid.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /api/users/me:
+    get:
+      tags: [Auth]
+      summary: Current user (server-rendered).
+      operationId: meFromBrowser
+      description: |
+        Returns the current user from the session cookie. Internally
+        calls `identity` `GET /v1/users/me` with the JWT minted from
+        the same session.
+      security:
+        - BffCookieSession: []
+      responses:
+        "200":
+          description: Current user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPublicView'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /api/wishlists:
+    get:
+      tags: [Wishlists]
+      summary: STUB — list my wishlists.
+      operationId: listMyWishlistsStub
+      description: |
+        **Slice-1 stub.** Slice 2 will replace this with a real
+        aggregator that calls `wishlist` with cursor pagination and
+        merges the response with any local-only fields. For now it
+        returns an empty page so the "my wishlists" page renders
+        something.
+
+        Cursor pagination per `common/pagination.yaml`.
+      security:
+        - BffCookieSession: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        "200":
+          description: Empty page for slice 1.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishlistPageStub'
+        "401":
+          $ref: '#/components/responses/Problem401'
+        "500":
+          $ref: '#/components/responses/Problem500'
+  /api/healthz:
+    get:
+      tags: [Health]
+      summary: Aggregator — fans out to every service's `/readyz`.
+      operationId: getAggregatedHealth
+      description: |
+        Calls `/readyz` on each backend service in parallel (2s budget).
+        Returns `ok` only when ALL dependencies are `ok`. Returns
+        `degraded` or `down` for the BFF itself if a fan-out fails.
+      security: []
+      responses:
+        "200":
+          description: All dependencies healthy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BffHealth'
+        "503":
+          description: At least one dependency is not ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BffHealth'
+components:
+  securitySchemes:
+    BffCookieSession:
+      type: apiKey
+      in: cookie
+      name: __Host-session
+      description: |
+        Server-issued session cookie set by the BFF. The BFF reads it,
+        validates via `identity`, and uses the resulting JWT for
+        downstream calls.
+  headers:
+    EchoSessionCookie:
+      description: |
+        `Set-Cookie: __Host-session=<opaque>; HttpOnly; Secure; SameSite=Lax;
+        Path=/; Max-Age=<ttl>` forwarded from identity.
+      schema:
+        type: string
+    ClearSessionCookie:
+      description: "Set-Cookie: __Host-session=; Max-Age=0; Path=/"
+      schema:
+        type: string
+  parameters:
+    Limit:
+      $ref: '../common/pagination.yaml#/components/parameters/Limit'
+    Cursor:
+      $ref: '../common/pagination.yaml#/components/parameters/Cursor'
+    BffCsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: |
+        Companion CSRF token. Browser reads the `__Host-csrf` cookie
+        (set non-HttpOnly by identity) and forwards the value here.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 256
+  responses:
+    Problem400:
+      $ref: '../common/errors.yaml#/components/responses/Problem400'
+    Problem401:
+      $ref: '../common/errors.yaml#/components/responses/Problem401'
+    Problem422:
+      $ref: '../common/errors.yaml#/components/responses/Problem422'
+    Problem429:
+      $ref: '../common/errors.yaml#/components/responses/Problem429'
+    Problem500:
+      $ref: '../common/errors.yaml#/components/responses/Problem500'
+  schemas:
+    Problem:
+      $ref: '../common/errors.yaml#/components/schemas/Problem'
+    RegisterForm:
+      type: object
+      required: [email, password, displayName]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          type: string
+          format: password
+          minLength: 12
+          maxLength: 256
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 64
+    LoginForm:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 320
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 256
+    UserPublicView:
+      type: object
+      required: [id, displayName]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"
+          examples:
+            - 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+        displayName:
+          type: string
+        avatarUrl:
+          type: string
+          format: uri
+          description: Optional; not implemented in MVP.
+    AuthView:
+      type: object
+      required: [user]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: '#/components/schemas/UserPublicView'
+        redirectTo:
+          type: string
+          description: |
+            Optional hint for the form-driven flow (Server Action). The
+            JSON-driven flow ignores it.
+          examples:
+            - /wishlists
+    WishlistPageStub:
+      type: object
+      required: [items]
+      additionalProperties: false
+      description: |
+        Stub for slice 1. **Will be replaced by the real `WishlistPage`
+        type in slice 2** by adding new required fields at that time
+        under `/v2` per the versioning rules.
+      properties:
+        items:
+          type: array
+          maxItems: 0
+          description: Always empty in slice 1.
+        nextCursor:
+          type: [string, "null"]
+          examples: [null]
+    BffHealth:
+      type: object
+      required: [status, services]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, down]
+        services:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+                examples: [identity, wishlist, reservation, sharing, catalog, notification]
+              status:
+                type: string
+                enum: [ok, down]
+              latencyMs:
+                type: integer
+                minimum: 0
+  examples: {}
+  links: {}
+  callbacks: {}

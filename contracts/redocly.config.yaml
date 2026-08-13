@@ -1,0 +1,41 @@
+extends:
+  - recommended
+
+# Aliases so cross-file `$ref`s are stable across working directories.
+# Inside `contracts/openapi/<svc>.yaml` we write
+# `$ref: '../common/errors.yaml#/components/schemas/Problem'`
+# and let the CLI resolve it. Aliases map short names to absolute paths.
+# Note: relative `../common/...` already works; aliases exist to also
+# support an absolute-root form in the future, and to allow
+# `npx @redocly/cli lint` from the repo root.
+apis:
+  identity@v1:
+    root: contracts/openapi/identity.yaml
+  wishlist@v1:
+    root: contracts/openapi/wishlist.yaml
+  reservation@v1:
+    root: contracts/openapi/reservation.yaml
+  sharing@v1:
+    root: contracts/openapi/sharing.yaml
+  catalog@v1:
+    root: contracts/openapi/catalog.yaml
+  notification@v1:
+    root: contracts/openapi/notification.yaml
+  bff@v1:
+    root: contracts/openapi/bff.yaml
+
+rules:
+  # Some services (Identity, Notification) pre-declare schema components
+  # for upcoming paths and event payloads so consumers can generate
+  # types in advance. Promote this to a warning instead of an error so
+  # those ahead-of-time declarations don't block lint.
+  no-unused-components: warn
+  # Reasonable for endpoints that legitimately never return a 4xx (health,
+  # JWKS). The /v1/auth endpoints and /v1/users/me DO declare their 4xx
+  # responses — this rule only nags where we deliberately omit them.
+  operation-4xx-response: off
+  # We use examples inside Problem responses to document semantics; allowed.
+  no-invalid-media-type-examples: off
+  # `localhost:3000` is the legitimate Next.js dev-server URL; leave it
+  # here until we have a real DNS for the BFF.
+  no-server-example.com: off

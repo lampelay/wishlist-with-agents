@@ -1,0 +1,71 @@
+openapi: 3.1.0
+info:
+  title: Wishlist Commons — Pagination
+  version: 1.0.0
+  description: |
+    Cursor (keyset) pagination contract shared by every service that returns
+    a list. Offset pagination is forbidden in this system: it skips and
+    duplicates rows under concurrent writes.
+
+    Server-enforced maximum `limit` per service. Clients SHOULD respect
+    `limit` defaults documented on each endpoint; servers MAY lower the
+    effective limit below the request.
+
+    This file is a **component library**, not a public API.
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+servers:
+  - url: https://wishlist.local/_ignore
+    description: Placeholder; see contract that imports these components.
+paths: {}
+components:
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: |
+        Max number of items in the response. Defaults to 50. Hard maximum
+        is 200; servers respond with `400` Problem if higher.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        Opaque token returned by the previous response as `nextCursor`. Pass
+        `null` (omit the query parameter) to start from the beginning.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+        examples:
+          - "01HQ3G4F2NA8E2W7XYZ:2026-08-13T10:00:00.000Z"
+  schemas:
+    PageInfo:
+      type: object
+      description: Cursor envelope around any collection response.
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          description: Page of items; possibly empty.
+        nextCursor:
+          type: [string, "null"]
+          description: |
+            Opaque token for the next page. `null` (or absent) signals the
+            last page. Clients MUST NOT parse the value.
+  headers: {}
+  examples: {}
+  responses: {}
+  links: {}
+  callbacks: {}

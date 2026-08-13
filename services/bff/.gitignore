@@ -1,0 +1,23 @@
+# Next.js
+.next/
+out/
+
+# Build outputs
+dist/
+build/
+
+# Local env files (per Next.js convention)
+.env.local
+.env.*.local
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# pnpm
+.pnpm-store/

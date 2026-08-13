@@ -1,0 +1,58 @@
+openapi: 3.1.0
+info:
+  title: Wishlist Commons — Idempotency
+  version: 1.0.0
+  description: |
+    Idempotency contract for non-idempotent writes. The
+    API-contracts skill says: any non-idempotent write reachable by a
+    retrying client or broker consumer MUST accept an `Idempotency-Key`.
+
+    Rules:
+      * Header is optional. Without it, retries may double-write.
+      * Format: ULID (26 chars, Crockford base32) when supplied.
+      * Server stores `(key, route, userId?) -> response` for 24h.
+      * Same key + same request body + same target -> replays stored response.
+      * Same key + different request body -> 409 Problem
+        (`https://errors.wishlist.local/idempotency-conflict`).
+      * Same key + different target route -> ignored (key scope is per-route).
+      * Server response always sets `Idempotency-Replayed: true|false` so a
+        client can tell the difference between a real and a replayed outcome.
+
+    This file is a **component library**, not a public API.
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+servers:
+  - url: https://wishlist.local/_ignore
+    description: Placeholder; see contract that imports these components.
+paths: {}
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        ULID identifying this write attempt for the lifetime of the key
+        (24 hours). Strongly recommended on every non-idempotent write.
+      schema:
+        type: string
+        pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"
+        examples:
+          - 01HQ3G4F2NA8E2W7XYZB3PNQ8K
+  headers:
+    IdempotencyReplayed:
+      description: |
+        `true` if the response is a stored replay of a prior identical
+        request under the same `Idempotency-Key`. `false` if this is the
+        original execution.
+      schema:
+        type: boolean
+  responses: {}
+  schemas: {}
+  examples: {}
+  links: {}
+  callbacks: {}

@@ -1,0 +1,49 @@
+# Identity service .dockerignore
+# Applied to the build context (services/identity/).
+# Keeps secrets, build caches and tests out of the image and the daemon cache.
+
+# VCS
+.git
+.gitignore
+.gitattributes
+
+# CI
+.github
+
+# Editor / OS noise
+.idea
+.vscode
+.DS_Store
+Thumbs.db
+
+# Build outputs / caches
+bin/
+dist/
+out/
+*.test
+*.out
+coverage.*
+.next
+node_modules
+.pnpm-store
+
+# Local environment & secrets (NEVER bake these in)
+.env
+.env.*
+*.pem
+*.key
+*.crt
+secrets/
+
+# Tests (run them in CI, not in the image)
+tests/
+*_test.go
+testdata/
+
+# Docker artefacts (no recursion of the deploy tree)
+Dockerfile
+docker-compose*.yml
+
+# Docs
+docs/
+README.md

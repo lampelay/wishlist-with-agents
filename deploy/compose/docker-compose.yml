@@ -1,0 +1,246 @@
+# ----------------------------------------------------------------------------
+# Local development stack.
+#
+# Brings up: postgres + redis + redpanda + identity-migrate (one-shot) +
+# identity-server + identity-outbox-relay + bff.
+#
+# Usage:
+#   cp .env.example .env       # edit if you need to
+#   docker compose up -d       # full stack
+#   docker compose logs -f     # follow logs
+#   docker compose down -v     # tear down + wipe volumes (DESTRUCTIVE)
+#
+# Slice-1 status:
+#   * Infrastructure (postgres/redis/redpanda) is fully working.
+#   * identity-* services attempt to build from services/identity/ which
+#     the implementer has not yet published. Until they do, those
+#     services exit with a build error; postgres/redis/redpanda stay
+#     healthy and the BFF can be developed against them. This is the
+#     expected, documented state per the slice plan.
+#   * The OTel collector referenced in .env is NOT defined here yet
+#     (out of scope for slice 1). Remove OTEL_EXPORTER_OTLP_ENDPOINT
+#     from .env if your SDK panics on missing collector.
+# ----------------------------------------------------------------------------
+
+name: wishlist
+
+services:
+
+  # --------------------------------------------------------------------------
+  # Infrastructure
+  # --------------------------------------------------------------------------
+
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: wishlist-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER:     ${POSTGRES_USER:-identity}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpass}
+      POSTGRES_DB:       ${POSTGRES_DB:-identity}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    networks:
+      - wishlist
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER:-identity}" -d "$${POSTGRES_DB:-identity}"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    container_name: wishlist-redis
+    restart: unless-stopped
+    # No password in local dev; rate-limit only.
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - wishlist
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  redpanda:
+    # `latest` is OK for local dev per ADR 0002; prod images are
+    # digest-pinned in CI.
+    image: docker.io/redpandadata/redpanda:latest
+    container_name: wishlist-redpanda
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092
+      - --pandaproxy-addr=0.0.0.0:8082
+      - --advertise-pandaproxy-addr=redpanda:8082
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    ports:
+      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:8082:8082"
+    networks:
+      - wishlist
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "info"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  # --------------------------------------------------------------------------
+  # Identity service
+  #
+  # These three services share the same image but use different compose
+  # service names and commands. They build from services/identity/ and
+  # will fail to start until the implementer produces the source tree.
+  # --------------------------------------------------------------------------
+
+  identity-migrate:
+    build:
+      context: ../../services/identity
+      dockerfile: ../../deploy/docker/identity.Dockerfile
+      # Use the dedicated `migrate` target so the container ships with
+      # /usr/local/bin/migrate AND the SQL files from db/migrations;
+      # calling `server migrate` would not work because cmd/server does
+      # not parse a subcommand (it boots the HTTP server unconditionally).
+      target: migrate
+    image: wishlist/identity-migrate:dev
+    container_name: wishlist-identity-migrate
+    profiles: ["migrate"]
+    # cmd/migrate defaults to -dir=db/migrations / -cmd=up; we set them
+    # explicitly so the container is self-describing in `docker inspect`.
+    command: ["/usr/local/bin/migrate", "-dir", "/var/empty/db/migrations", "-cmd", "up"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: identity-migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - wishlist
+    restart: "no"
+
+  identity-server:
+    build:
+      context: ../../services/identity
+      dockerfile: ../../deploy/docker/identity.Dockerfile
+      target: server
+    image: wishlist/identity:dev
+    container_name: wishlist-identity-server
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL:    ${REDIS_URL}
+      KAFKA_BROKERS: ${KAFKA_BROKERS}
+      JWT_SIGNING_KEY_PASSPHRASE: ${JWT_SIGNING_KEY_PASSPHRASE}
+      HTTP_PORT:    ${HTTP_PORT:-8080}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: identity-server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - wishlist
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+  identity-outbox-relay:
+    build:
+      context: ../../services/identity
+      dockerfile: ../../deploy/docker/relay.Dockerfile
+    image: wishlist/identity-outbox-relay:dev
+    container_name: wishlist-identity-outbox-relay
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      KAFKA_BROKERS: ${KAFKA_BROKERS}
+      KAFKA_TOPIC:   ${KAFKA_TOPIC_IDENTITY_EVENTS}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: identity-outbox-relay
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    networks:
+      - wishlist
+    # No HEALTHCHECK: relay has no HTTP port; observe via metrics/logs.
+
+  # --------------------------------------------------------------------------
+  # BFF (Next.js)
+  #
+  # Dev mode: bind-mount the source tree, run `pnpm dev`. Compose forwards
+  # HMR over the volume.
+  # --------------------------------------------------------------------------
+
+  bff:
+    build:
+      context: ../../services/bff
+      dockerfile: ../../deploy/docker/bff.Dockerfile
+      target: runner
+    image: wishlist/bff:dev
+    container_name: wishlist-bff
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      BFF_URL:        ${BFF_URL:-http://bff:3000}
+      IDENTITY_URL:   ${IDENTITY_URL:-http://identity-server:8080}
+      DATABASE_URL:   ${DATABASE_URL}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: bff
+      # Next.js dev server
+      WATCHPACK_POLLING: "true"
+    depends_on:
+      identity-server:
+        condition: service_started   # not healthy: BFF can develop against a broken identity
+      redpanda:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - bff-node-modules:/app/node_modules
+      - ../../services/bff:/app
+    networks:
+      - wishlist
+    # healthcheck: the implementer will add a /api/health route per
+    # bff.yaml. Until then we leave it out to avoid 503 noise during
+    # development — see deploy/compose/README.md.
+
+volumes:
+  postgres-data:
+  redis-data:
+  redpanda-data:
+  bff-node-modules:
+
+networks:
+  wishlist:
+    driver: bridge

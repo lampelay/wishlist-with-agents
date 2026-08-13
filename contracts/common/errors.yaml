@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: Wishlist Commons — Errors
+  version: 1.0.0
+  description: |
+    Reusable error envelope shared by every service.
+    Implementation note for the API-contracts skill: we follow the
+    `Problem Details for HTTP APIs` shape (RFC 9457, which obsoletes 7807)
+    plus a project-specific `traceId` extension.
+
+    All services MUST emit this shape for any 4xx/5xx response.
+    Stack traces and SQL fragments are never returned.
+
+    This file is a **component library**, not a public API. Each consumer
+    service re-exports the `Problem` schema and the named `Problem4xx`
+    responses from its own contract. A standalone `redocly lint` of this
+    file will complain about "unused components" — that warning is
+    expected and goes away when the schema is consumed via `$ref`.
+  contact:
+    name: backend team
+    email: backend@example.invalid
+  license:
+    name: Proprietary
+    url: https://example.invalid/license
+servers:
+  - url: https://wishlist.local/_ignore
+    description: |
+      Placeholder server block. The actual servers are declared in each
+      consumer contract; this file carries none because it has no paths.
+paths: {}
+components:
+  schemas:
+    Problem:
+      type: object
+      description: |
+        RFC 9457 problem document with our `traceId` extension.
+        `type` is a stable, machine-readable URL; treat changes to it as a
+        breaking API change. `title` is a human summary that may change wording.
+        `detail` is a human message that may change freely. `instance` is the
+        request path that produced the problem.
+      required: [type, title, status, traceId]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri
+          description: |
+            Stable, machine-readable identifier for the problem class.
+            Recommended form is `https://errors.wishlist.local/<slug>`.
+          examples:
+            - https://errors.wishlist.local/validation-failed
+            - https://errors.wishlist.local/resource-not-found
+            - https://errors.wishlist.local/resource-conflict
+            - https://errors.wishlist.local/unauthorized
+            - https://errors.wishlist.local/forbidden
+            - https://errors.wishlist.local/rate-limited
+            - https://errors.wishlist.local/internal-error
+            - https://errors.wishlist.local/idempotency-conflict
+        title:
+          type: string
+          minLength: 1
+          description: Short human-readable summary. Wording may change.
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+          description: HTTP status code; mirrors the response status.
+        detail:
+          type: string
+          description: |
+            Human-readable explanation specific to this occurrence.
+            MAY be empty. MUST NOT contain PII, SQL, or stack traces.
+        instance:
+          type: string
+          description: Request path that produced the problem.
+        traceId:
+          $ref: '#/components/schemas/TraceId'
+        errors:
+          type: array
+          description: |
+            Per-field validation issues. Present on 422 responses, optional
+            elsewhere.
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          description: |
+            Dotted path to the offending field in the request body, or the
+            request header name when the issue is not in the body.
+          examples:
+            - email
+            - password
+            - items.3.title
+        code:
+          type: string
+          description: |
+            Stable machine-readable sub-code. Documented per service in its
+            OpenAPI. Adding new codes is non-breaking; renaming is breaking.
+          examples:
+            - missing
+            - invalid_format
+            - too_long
+            - value_out_of_range
+        message:
+          type: string
+          description: Human-readable explanation. Free-form text.
+    TraceId:
+      type: string
+      minLength: 8
+      maxLength: 64
+      description: |
+        Opaque correlation id propagated from the inbound request and through
+        every downstream call / event. Format is the OTel/W3C trace-id style
+        (32 lowercase hex chars) in services, but we accept vendor formats
+        as long as the value is short and safe for logs.
+      examples:
+        - 4bf92f3577b34da6a3ce929d0e0e4736
+  responses:
+    Problem400:
+      description: Bad request (malformed envelope / unparsable body).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem401:
+      description: Missing or invalid session credentials.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem403:
+      description: Authenticated but not authorized for this resource.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem404:
+      description: Resource not found.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem409:
+      description: Conflict (duplicate, version mismatch, idempotency replay mismatch).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem422:
+      description: Validation failure on a syntactically valid body.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem429:
+      description: Rate limit hit. `Retry-After` header is set.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Problem500:
+      description: Server-side failure. Includes traceId for log lookup.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  parameters: {}
+  headers: {}
+  examples: {}
+  links: {}
+  callbacks: {}

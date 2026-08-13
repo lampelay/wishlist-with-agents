@@ -1,0 +1,11 @@
+# Real env files and secrets directories must never be committed.
+*.env
+.env
+.env.*
+!.env.example
+
+# Local data volumes (postgres / redpanda) bind-mount fallback.
+data/
+
+# Generated keys / JWKS for the identity service in local dev.
+secrets/
