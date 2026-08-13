@@ -1,0 +1,47 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "orchestrator",
+  "skills": {
+    "paths": [".opencode/skills"]
+  },
+  "instructions": ["AGENTS.md"],
+  "agent": {
+    "orchestrator": {
+      "description": "Default point of contact. Plans and dispatches subagents. Never edits.",
+      "mode": "primary"
+    },
+    "architect": {
+      "description": "Designs service boundaries, picks stack, writes ADRs and one-pagers.",
+      "mode": "subagent"
+    },
+    "contract-author": {
+      "description": "Authors OpenAPI / proto / event schemas, runs compatibility diff, regenerates stubs.",
+      "mode": "subagent"
+    },
+    "implementer": {
+      "description": "Implements a single microservice end-to-end against an approved contract.",
+      "mode": "subagent"
+    },
+    "tester": {
+      "description": "Writes and reviews tests at the right level; owns Testcontainers and contract tests.",
+      "mode": "subagent"
+    },
+    "devops": {
+      "description": "Owns Dockerfile, compose, Kubernetes, CI/CD, secrets, release and rollback.",
+      "mode": "subagent"
+    },
+    "bff-frontend": {
+      "description": "Owns BFF, gateway, and the frontend data layer for a microservice backend.",
+      "mode": "subagent"
+    },
+    "reviewer": {
+      "description": "Final reviewer for microservice changes. Reports blocking/should-fix/nits; never edits.",
+      "mode": "subagent"
+    }
+  },
+  "permission": {
+    "edit": "deny",
+    "bash": "deny",
+    "webfetch": "allow"
+  }
+}
